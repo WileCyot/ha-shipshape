@@ -276,6 +276,19 @@ async def main():
     fan = sky.items[mapped()["fan"]["sid"]]
     check("goes to the default profile with no stars", fan["category_id"] == "9" and not fan["up_for_grabs"] and fan["reward_points"] is None, fan)
 
+    print("17. many due chores -> all of them reach Skylight, ten per run")
+    sync._schedule = lambda: None  # the follow-up run is driven by hand here
+    before = len(mapped())
+    for i in range(45):
+        mgr.add(f"bulk{i:02d}")
+    await sync.async_sync()
+    check("first run is paced at ten", len(mapped()) == before + 10, len(mapped()) - before)
+    for _ in range(4):
+        await sync.async_sync()
+    check("nothing is held back by a limit", len(mapped()) == before + 45, len(mapped()) - before)
+    await sync.async_sync()
+    check("a further run creates nothing more", len(mapped()) == before + 45)
+
     print(f"\n{'FAILED: ' + ', '.join(FAILED) if FAILED else 'all scenarios passed'}")
     sys.exit(1 if FAILED else 0)
 

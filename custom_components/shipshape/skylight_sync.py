@@ -37,8 +37,9 @@ _LOGGER = logging.getLogger(__name__)
 
 DEBOUNCE_SECONDS = 30
 INTERVAL = timedelta(minutes=5)
+# Writes are paced: at most this many new chores per run, then the next run
+# continues. There is no limit on how many can be open on the display.
 MAX_CREATES_PER_RUN = 10
-MAX_OPEN_ON_SKYLIGHT = 30
 WRITE_PAUSE = 2.0
 # How long a finished chore stays watched so that un-ticking it on the display
 # can still reopen it here.
@@ -332,7 +333,7 @@ class SkylightSync:
         for chore_id, view in due.items():
             if chore_id in mapped:
                 continue
-            if created >= MAX_CREATES_PER_RUN or len(mapped) >= MAX_OPEN_ON_SKYLIGHT:
+            if created >= MAX_CREATES_PER_RUN:
                 break
             category, up_for_grabs = self._plan_for(view)
             sid = await client.create_chore(
