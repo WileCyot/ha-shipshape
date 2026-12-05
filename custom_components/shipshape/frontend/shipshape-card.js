@@ -1,5 +1,5 @@
 /* Shipshape dashboard card. Vanilla custom element, no build step. */
-const SHIPSHAPE_VERSION = "0.2.2";
+const SHIPSHAPE_VERSION = "0.2.3";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const ZONE_ICONS = [
@@ -50,6 +50,11 @@ const STYLES = `
   .chips.rooms::-webkit-scrollbar { display: none; }
   .chips.rooms .chip { flex: none; white-space: nowrap; }
   @media (min-width: 600px) { .chips.rooms { flex-wrap: wrap; overflow-x: visible; } }
+  .compact.tap { cursor: pointer; }
+  .compact .title { font-size: 1.15rem; }
+  .compact .head .chips { flex: 1; margin-top: 0; }
+  .compact .label { margin: 12px 0 0; font-size: 0.8rem; color: var(--secondary-text-color); }
+  .compact .label + .chips { margin-top: 6px; }
   .icon-btn { background: none; border: none; width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--secondary-text-color); flex: none; }
   .icon-btn:hover { background: var(--secondary-background-color); }
   .tabs { display: flex; gap: 4px; margin: 14px 0 6px; border-bottom: 1px solid var(--divider-color); }
@@ -140,6 +145,7 @@ class ShipshapeCard extends HTMLElement {
     this._zone = null;
     this._filter = "all";
     this._room = "all";
+    this._pendingRoom = null;
     this._showSoon = false;
     this._dialog = null;
     this._toast = null;
@@ -171,6 +177,9 @@ class ShipshapeCard extends HTMLElement {
         { name: "person", selector: { entity: { domain: "person" } } },
         { name: "hide_room_filter", selector: { boolean: {} } },
         { name: "keep_room_order", selector: { boolean: {} } },
+        { name: "compact", selector: { boolean: {} } },
+        { name: "link", selector: { text: {} } },
+        { name: "max_rooms", selector: { number: { min: 1, max: 12, mode: "box" } } },
       ],
       computeLabel: (schema) =>
         ({
@@ -180,6 +189,9 @@ class ShipshapeCard extends HTMLElement {
           person: "Only show this person's chores",
           hide_room_filter: "Hide the room filter on the To-do tab",
           keep_room_order: "Keep rooms and their chores in my own order, not neediest first",
+          compact: "Compact summary only (counts and the neediest rooms)",
+          link: "Compact: page to open when tapped, for example /shipshape-chores/chores",
+          max_rooms: "Compact: how many rooms to show (5 if empty)",
         }[schema.name]),
     };
   }
@@ -192,7 +204,7 @@ class ShipshapeCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 8;
+    return this._config.compact ? 2 : 8;
   }
 
   getGridOptions() {
@@ -206,7 +218,37 @@ class ShipshapeCard extends HTMLElement {
   }
 
   connectedCallback() {
+    this._readLink();
     this._subscribe();
+  }
+
+  // A compact card links here with ?room=<zone>. Take the room once, then
+  // drop it from the address so that clearing the filter sticks.
+  _readLink() {
+    if (this._config.compact) return;
+    let params;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch (err) {
+      return;
+    }
+    const room = params.get("room");
+    if (!room) return;
+    this._pendingRoom = room;
+    params.delete("room");
+    const rest = params.toString();
+    window.history.replaceState(window.history.state, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+    this._render();
+  }
+
+  // Open the linked page the way Home Assistant navigates, optionally at one room.
+  _go(room) {
+    const link = (this._config.link || "").trim();
+    if (!link.startsWith("/") || link.startsWith("//")) return;
+    const url = new URL(link, window.location.origin);
+    if (room) url.searchParams.set("room", room);
+    window.history.pushState(null, "", url.pathname + url.search);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false }, bubbles: true, composed: true }));
   }
 
   disconnectedCallback() {
@@ -293,6 +335,19 @@ class ShipshapeCard extends HTMLElement {
     }
     const s = this._snap;
     const fixed = this._fixedZone();
+    if (this._config.compact) return this._renderCompact(main);
+    let jumped = false;
+    if (this._pendingRoom) {
+      const want = this._pendingRoom;
+      this._pendingRoom = null;
+      const zone = this._zoneById(want) || s.zones.find((z) => z.name.toLowerCase() === want.toLowerCase());
+      if (zone && !fixed && !this._config.hide_room_filter) {
+        this._room = zone.id;
+        this._tab = "todo";
+        this._zone = null;
+        jumped = true;
+      }
+    }
     let body = "";
     if (fixed) body = this._renderZone(fixed, false);
     else if (this._tab === "rooms") body = this._zone && this._zoneById(this._zone) ? this._renderZone(this._zoneById(this._zone), true) : this._renderRooms();
@@ -318,6 +373,45 @@ class ShipshapeCard extends HTMLElement {
       ${body}`;
     const newRow = main.querySelector(".chips.rooms");
     if (newRow && roomScroll) newRow.scrollLeft = roomScroll;
+    if (newRow && jumped) {
+      const picked = newRow.querySelector(".chip.on");
+      if (picked) newRow.scrollLeft = Math.max(0, picked.offsetLeft - newRow.offsetLeft - 12);
+    }
+  }
+
+  // Counts and the neediest rooms only; tapping opens the linked page.
+  _renderCompact(main) {
+    const s = this._snap;
+    const link = (this._config.link || "").trim();
+    const title = (this._config.title || "").trim();
+    const due = s.chores.filter((c) => this._visible(c) && (c.state === "due" || c.state === "overdue"));
+    const overdue = due.filter((c) => c.state === "overdue").length;
+    const counts = new Map();
+    for (const c of due) counts.set(c.zone_id, (counts.get(c.zone_id) || 0) + 1);
+    const rooms = this._fixedZone()
+      ? []
+      : s.zones.map((z) => ({ z, n: counts.get(z.id) || 0 })).filter((r) => r.n).sort((a, b) => b.n - a.n);
+    const max = Math.max(1, Math.round(Number(this._config.max_rooms)) || 5);
+    const shown = rooms.slice(0, max);
+    const more = rooms.length - shown.length;
+    const tag = link ? "button" : "span";
+    const roomChip = (r) =>
+      `<${tag} class="chip"${link ? ` data-action="go" data-room="${esc(r.z.id)}" aria-label="${esc(r.z.name)}, ${r.n} due"` : ""}>${esc(r.z.name)}<span class="n">${r.n}</span></${tag}>`;
+    const summary = `<div class="chips">
+        <span class="chip ${due.length ? "bad" : "good"}">${due.length ? `${due.length} due` : "Nothing due"}</span>
+        ${overdue ? `<span class="chip bad">${overdue} overdue</span>` : ""}
+      </div>`;
+    const open = link
+      ? `<button class="icon-btn" data-action="go" title="Open chores" aria-label="Open chores"><ha-icon icon="mdi:chevron-right"></ha-icon></button>`
+      : "";
+    const vac = s.vacation && s.vacation.active;
+    main.innerHTML = `
+      <div class="compact ${link ? "tap" : ""}"${link ? ` data-action="go"` : ""}>
+        <div class="head">${title ? `<div class="title">${esc(title)}</div>` : summary}${open}</div>
+        ${title ? summary : ""}
+        ${vac ? `<div class="banner"><ha-icon icon="mdi:beach"></ha-icon><span>Vacation mode is on. Every chore is frozen.</span></div>` : ""}
+        ${shown.length ? `<div class="label">Most to do</div><div class="chips">${shown.map(roomChip).join("")}${more > 0 ? `<span class="chip">+${more} more</span>` : ""}</div>` : ""}
+      </div>`;
   }
 
   _renderFilter() {
@@ -745,6 +839,8 @@ class ShipshapeCard extends HTMLElement {
       case "filter":
         this._filter = data.filter;
         return this._render();
+      case "go":
+        return this._go(data.room || "");
       case "room":
         // Tapping the room that is already picked clears it.
         this._room = data.room === this._room ? "all" : data.room;

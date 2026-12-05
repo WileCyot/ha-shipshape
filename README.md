@@ -40,8 +40,19 @@ The card is registered automatically; there is no dashboard resource to add.
 | `person` | | Show only this person's chores (`person.x`) |
 | `hide_room_filter` | `false` | Hide the room filter on the To-do tab |
 | `keep_room_order` | `false` | Keep rooms and their chores in your own order instead of neediest first |
+| `compact` | `false` | Show only a summary: how many are due and the rooms with the most to do |
+| `link` | | Compact only: the page to open when the summary is tapped, for example `/shipshape-chores/chores` |
+| `max_rooms` | `5` | Compact only: how many rooms to show |
 
 The To-do tab shows a chip for each room that has something due, with its count, the room with the most first. Tap a chip to see only that room; tap it again, or **All rooms**, to clear it. The Rooms tab lists the rooms with the most due first, and inside a room the overdue and due chores come first.
+
+For a dashboard that should only hint at the chores, use the compact summary and point it at the page that holds the full card. Tapping a room opens that page already filtered to the room. Set `title: ""` to drop the heading.
+
+```yaml
+type: custom:shipshape-card
+compact: true
+link: /shipshape-chores/chores
+```
 
 ## Settings
 
