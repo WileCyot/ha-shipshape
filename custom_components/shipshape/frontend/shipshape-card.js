@@ -1,5 +1,5 @@
 /* Shipshape dashboard card. Vanilla custom element, no build step. */
-const SHIPSHAPE_VERSION = "0.2.1";
+const SHIPSHAPE_VERSION = "0.2.2";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const ZONE_ICONS = [
@@ -45,6 +45,11 @@ const STYLES = `
   button { font: inherit; color: inherit; cursor: pointer; }
   button.chip { cursor: pointer; }
   button.chip.on { border-color: var(--primary-color); color: var(--primary-color); font-weight: 500; }
+  .chip .n { font-weight: 600; margin-left: 4px; }
+  .chips.rooms { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .chips.rooms::-webkit-scrollbar { display: none; }
+  .chips.rooms .chip { flex: none; white-space: nowrap; }
+  @media (min-width: 600px) { .chips.rooms { flex-wrap: wrap; overflow-x: visible; } }
   .icon-btn { background: none; border: none; width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--secondary-text-color); flex: none; }
   .icon-btn:hover { background: var(--secondary-background-color); }
   .tabs { display: flex; gap: 4px; margin: 14px 0 6px; border-bottom: 1px solid var(--divider-color); }
@@ -134,6 +139,7 @@ class ShipshapeCard extends HTMLElement {
     this._tab = "todo";
     this._zone = null;
     this._filter = "all";
+    this._room = "all";
     this._showSoon = false;
     this._dialog = null;
     this._toast = null;
@@ -163,9 +169,18 @@ class ShipshapeCard extends HTMLElement {
         },
         { name: "zone", selector: { text: {} } },
         { name: "person", selector: { entity: { domain: "person" } } },
+        { name: "hide_room_filter", selector: { boolean: {} } },
+        { name: "keep_room_order", selector: { boolean: {} } },
       ],
       computeLabel: (schema) =>
-        ({ title: "Title", default_tab: "Tab to open on", zone: "Only show this zone (name)", person: "Only show this person's chores" }[schema.name]),
+        ({
+          title: "Title",
+          default_tab: "Tab to open on",
+          zone: "Only show this zone (name)",
+          person: "Only show this person's chores",
+          hide_room_filter: "Hide the room filter on the To-do tab",
+          keep_room_order: "Keep rooms and their chores in my own order, not neediest first",
+        }[schema.name]),
     };
   }
 
@@ -256,10 +271,18 @@ class ShipshapeCard extends HTMLElement {
     return (this._snap?.zones || []).find((z) => z.name.toLowerCase() === name) || null;
   }
 
+  // The room picked on the To-do tab, or null when every room is showing.
+  _activeRoom() {
+    if (this._config.hide_room_filter || this._fixedZone()) return null;
+    return this._zoneById(this._room) || null;
+  }
+
   // -------------------------------------------------------------- render
   _render() {
     const main = this.shadowRoot.getElementById("main");
     if (!main) return;
+    const roomRow = main.querySelector(".chips.rooms");
+    const roomScroll = roomRow ? roomRow.scrollLeft : 0;
     if (this._error) {
       main.innerHTML = `<div class="head"><div class="title">${esc(this._config.title)}</div></div><div class="err">${esc(this._error)}</div>`;
       return;
@@ -293,6 +316,8 @@ class ShipshapeCard extends HTMLElement {
         ${[["todo", "To-do"], ["rooms", "Rooms"], ["scores", "Scores"]].map(([k, l]) => `<button class="tab ${this._tab === k ? "on" : ""}" data-action="tab" data-tab="${k}">${l}</button>`).join("")}
       </div>`}
       ${body}`;
+    const newRow = main.querySelector(".chips.rooms");
+    if (newRow && roomScroll) newRow.scrollLeft = roomScroll;
   }
 
   _renderFilter() {
@@ -322,30 +347,54 @@ class ShipshapeCard extends HTMLElement {
       </div>`;
   }
 
+  // One chip per room that has something due, the room with the most first.
+  _renderRoomFilter(chores, room) {
+    if (this._config.hide_room_filter || this._fixedZone()) return "";
+    const counts = new Map();
+    for (const c of chores) {
+      if (c.state === "due" || c.state === "overdue") counts.set(c.zone_id, (counts.get(c.zone_id) || 0) + 1);
+    }
+    const rooms = this._snap.zones
+      .map((z) => ({ z, n: counts.get(z.id) || 0 }))
+      .filter((r) => r.n || (room && r.z.id === room.id))
+      .sort((a, b) => b.n - a.n);
+    if (!room && rooms.length < 2) return "";
+    const chip = (id, label, n, on) =>
+      `<button class="chip ${on ? "on" : ""}" data-action="room" data-room="${esc(id)}" aria-pressed="${on ? "true" : "false"}">${esc(label)}${n === null ? "" : `<span class="n">${n}</span>`}</button>`;
+    return `<div class="chips rooms" role="group" aria-label="Filter by room">${chip("all", "All rooms", null, !room)}${rooms.map((r) => chip(r.z.id, r.z.name, r.n, !!room && r.z.id === room.id)).join("")}</div>`;
+  }
+
   _renderTodo() {
-    const chores = this._snap.chores.filter((c) => this._visible(c));
+    const mine = this._snap.chores.filter((c) => this._visible(c));
+    const room = this._activeRoom();
+    const chores = room ? mine.filter((c) => c.zone_id === room.id) : mine;
     const overdue = chores.filter((c) => c.state === "overdue");
     const due = chores.filter((c) => c.state === "due");
     const soon = chores.filter((c) => c.state === "soon").sort((a, b) => a.days_left - b.days_left);
-    let html = this._renderFilter();
+    const row = (c) => this._renderRow(c, !room);
+    let html = this._renderFilter() + this._renderRoomFilter(mine, room);
     if (!this._snap.chores.length) {
       return `${html}<div class="empty"><ha-icon icon="mdi:broom"></ha-icon>No chores yet.<br><button class="link" data-action="new-chore">Add your first chore</button></div>`;
     }
     if (!overdue.length && !due.length) {
-      html += `<div class="empty"><ha-icon icon="mdi:check-decagram"></ha-icon>All caught up.</div>`;
+      html += `<div class="empty"><ha-icon icon="mdi:check-decagram"></ha-icon>${room ? `All caught up in ${esc(room.name)}.` : "All caught up."}</div>`;
     }
-    if (overdue.length) html += `<div class="section">Overdue <span class="count">${overdue.length}</span></div>${overdue.map((c) => this._renderRow(c)).join("")}`;
-    if (due.length) html += `<div class="section">Due <span class="count">${due.length}</span></div>${due.map((c) => this._renderRow(c)).join("")}`;
+    if (overdue.length) html += `<div class="section">Overdue <span class="count">${overdue.length}</span></div>${overdue.map(row).join("")}`;
+    if (due.length) html += `<div class="section">Due <span class="count">${due.length}</span></div>${due.map(row).join("")}`;
     if (soon.length) {
       const shown = this._showSoon ? soon : soon.slice(0, 5);
-      html += `<div class="section">Coming up <span class="count">${soon.length}</span></div>${shown.map((c) => this._renderRow(c)).join("")}`;
+      html += `<div class="section">Coming up <span class="count">${soon.length}</span></div>${shown.map(row).join("")}`;
       if (soon.length > 5) html += `<button class="link" data-action="toggle-soon">${this._showSoon ? "Show fewer" : `Show all ${soon.length}`}</button>`;
     }
     return html;
   }
 
   _renderRooms() {
-    const tiles = this._snap.zones.map((z) => {
+    // Most due first; rooms with the same count keep their own order.
+    const zones = this._config.keep_room_order
+      ? this._snap.zones
+      : [...this._snap.zones].sort((a, b) => b.due - a.due || a.on_track - b.on_track);
+    const tiles = zones.map((z) => {
       const color = meterColor((100 - z.on_track) / 100 * 1.25);
       return `
         <button class="zone" data-action="zone" data-id="${esc(z.id)}">
@@ -360,6 +409,10 @@ class ShipshapeCard extends HTMLElement {
 
   _renderZone(zone, withBack) {
     const chores = this._snap.chores.filter((c) => c.zone_id === zone.id && (this._filter === "all" || !c.responsible.length || c.responsible.includes(this._filter)));
+    if (!this._config.keep_room_order) {
+      const rank = { overdue: 0, due: 1, soon: 2, ok: 3, paused: 4 };
+      chores.sort((a, b) => (rank[a.state] ?? 3) - (rank[b.state] ?? 3) || b.ratio - a.ratio);
+    }
     const head = `
       <div class="back">
         ${withBack ? `<button class="icon-btn" data-action="rooms" title="Back" aria-label="Back to rooms"><ha-icon icon="mdi:arrow-left"></ha-icon></button>` : ""}
@@ -691,6 +744,10 @@ class ShipshapeCard extends HTMLElement {
         return this._render();
       case "filter":
         this._filter = data.filter;
+        return this._render();
+      case "room":
+        // Tapping the room that is already picked clears it.
+        this._room = data.room === this._room ? "all" : data.room;
         return this._render();
       case "toggle-soon":
         this._showSoon = !this._showSoon;

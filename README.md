@@ -38,6 +38,10 @@ The card is registered automatically; there is no dashboard resource to add.
 | `default_tab` | `todo` | `todo`, `rooms` or `scores` |
 | `zone` | | Show only this zone (by name) |
 | `person` | | Show only this person's chores (`person.x`) |
+| `hide_room_filter` | `false` | Hide the room filter on the To-do tab |
+| `keep_room_order` | `false` | Keep rooms and their chores in your own order instead of neediest first |
+
+The To-do tab shows a chip for each room that has something due, with its count, the room with the most first. Tap a chip to see only that room; tap it again, or **All rooms**, to clear it. The Rooms tab lists the rooms with the most due first, and inside a room the overdue and due chores come first.
 
 ## Settings
 
